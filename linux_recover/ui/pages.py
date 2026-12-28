@@ -414,8 +414,8 @@ class ResultsPage(Page):
         self.notice.setVisible(bool(notes))
         hopeless = bool(counts["lost"]) or not items
         self.deep_hint.setText(
-            "Finds photos, documents, archives, video and text whose location is lost, without "
-            "their names. Slow on large disks.")
+            "Finds more than 100 types of photos, video, sound, documents, archives and other "
+            "files whose location is lost, without their names. Slow on large disks.")
         self.by_type.setChecked(hopeless)
         self.model.load(items)
         self.model.check_all(True)

@@ -8,6 +8,7 @@ import pwd
 import re
 import stat
 
+from .carve import extension_of
 from .device import on_source
 from .fsbase import GOOD, LOST, PARTIAL, SAVED
 
@@ -151,19 +152,11 @@ class Destination:
         return os.fsdecode(os.path.relpath(target, self.root))
 
 
-def sniff_extension(head):
-    from .carve import SIGNATURES
-    for offset, magic, ext, _ in SIGNATURES:
-        if head[offset:offset + len(magic)] == magic:
-            return b"." + ext.encode()
-    return b""
-
-
-def parts_for(item, head=b""):
+def parts_for(item, ext=""):
     """Where a file goes, under recovered/ or partial/."""
     top = [b"partial"] if item.status == PARTIAL else [b"recovered"]
     if item.path is None:
-        name = b"inode_%d" % item.ino + sniff_extension(head)
+        name = b"inode_%d" % item.ino + (b"." + ext.encode() if ext else b"")
         return [*top, b"unnamed files", name]
     if not item.path_complete:
         top.append(b"unknown folder")
@@ -231,17 +224,18 @@ def recover(fs, items, dest, progress=None):
 
 def _save_file(fs, item, dest, advance):
     out = target = None
+    ext = extension_of(fs, item) if item.path is None else ""
     try:
         for pos, data in read_range(fs, item):
             if out is None:
-                target = dest.place(parts_for(item, data if pos == 0 else b""),
+                target = dest.place(parts_for(item, ext),
                                     b"inode %d" % item.ino)
                 out = dest.create(target)
             out.seek(pos)
             out.write(data)
             advance(len(data))
         if out is None:
-            target = dest.place(parts_for(item), b"inode %d" % item.ino)
+            target = dest.place(parts_for(item, ext), b"inode %d" % item.ino)
             out = dest.create(target)
         out.truncate(item.size)
     except BaseException:

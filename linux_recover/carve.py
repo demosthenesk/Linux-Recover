@@ -11,18 +11,13 @@ separate blocks that list where a larger file continues are only freed. Those
 are found first, and used to follow files that are in several pieces.
 """
 
-import codecs
-import re
 import struct
-import zlib
 from collections import OrderedDict
+
+from .filetypes import FAULTS, Bad, Whole, check_text, checks_for, extension, matching
 
 CHUNK = 1 << 16
 MIB = 1 << 20
-
-
-class Bad(Exception):
-    """The data does not follow the format."""
 
 
 class FreeSpace:
@@ -159,380 +154,6 @@ class Stream:
 # Each check returns (length, extension, verified) or raises Bad. `verified`
 # means that checksums or the full structure confirm the contents.
 
-def check_png(s):
-    pos = 8
-    while True:
-        size, kind = struct.unpack(">I4s", s.read(pos, 8))
-        if size > 256 * MIB or not kind.isalpha() or (pos == 8) != (kind == b"IHDR"):
-            raise Bad
-        crc, at, left = zlib.crc32(kind), pos + 8, size
-        while left:
-            piece = s.some(at)[:left]
-            crc = zlib.crc32(piece, crc)
-            at += len(piece)
-            left -= len(piece)
-        if struct.unpack(">I", s.read(at, 4))[0] != crc:
-            raise Bad
-        pos = at + 4
-        if kind == b"IEND":
-            return pos, "png", True
-
-
-def check_jpeg(s):
-    pos, frame = 2, False
-    while pos < 200 * MIB:
-        mark, code = s.read(pos, 2)
-        if mark != 0xFF:
-            raise Bad
-        if code == 0xFF:
-            pos += 1
-            continue
-        if code == 0xD9:
-            if not frame:
-                raise Bad
-            return pos + 2, "jpg", True
-        if not 0xC0 <= code <= 0xFE or 0xD0 <= code <= 0xD8:
-            raise Bad
-        size = struct.unpack(">H", s.read(pos + 2, 2))[0]
-        if size < 2:
-            raise Bad
-        if 0xC0 <= code <= 0xCF and code not in (0xC4, 0xC8, 0xCC):
-            frame = True
-        pos += 2 + size
-        if code != 0xDA:
-            continue
-        if not frame:
-            raise Bad
-        while True:                     # compressed data, up to the next marker
-            data = s.some(pos)
-            at = data.find(b"\xff")
-            if at < 0:
-                pos += len(data)
-            else:
-                pos += at
-                after = s.read(pos + 1, 1)[0]
-                if after == 0 or 0xD0 <= after <= 0xD7:
-                    pos += 2
-                elif after == 0xFF:
-                    pos += 1
-                else:
-                    break
-            if pos > 200 * MIB:
-                raise Bad
-    raise Bad
-
-
-def check_gif(s):
-    flags = s.read(10, 1)[0]
-    pos = 13 + (3 << (flags & 7) + 1 if flags & 0x80 else 0)
-
-    def blocks(pos):
-        while size := s.read(pos, 1)[0]:
-            pos += 1 + size
-        return pos + 1
-    images = 0
-    while pos < 200 * MIB:
-        kind = s.read(pos, 1)[0]
-        if kind == 0x3B and images:
-            return pos + 1, "gif", True
-        if kind == 0x21:
-            pos = blocks(pos + 2)
-        elif kind == 0x2C:
-            flags = s.read(pos + 9, 1)[0]
-            pos += 10 + (3 << (flags & 7) + 1 if flags & 0x80 else 0)
-            if not 2 <= s.read(pos, 1)[0] <= 8:
-                raise Bad
-            pos = blocks(pos + 1)
-            images += 1
-        else:
-            raise Bad
-    raise Bad
-
-
-def check_pdf(s):
-    pos, tail, best = 0, b"", None
-    pattern = re.compile(rb"startxref\s+(\d{1,12})\s+%%EOF(?:\r\n|\r|\n)?")
-    while pos < 256 * MIB:
-        try:
-            data = s.some(pos)
-        except Bad:
-            break
-        text, base = tail + data, pos - len(tail)
-        for m in pattern.finditer(text):
-            target, end = int(m[1]), base + m.end()
-            if not 0 < target < end:
-                continue
-            here = s.read(target, 20)
-            if not (here.startswith(b"xref") or re.match(rb"\d+\s+\d+\s+obj", here)):
-                continue
-            best = end
-            rest = -end % s.bs
-            if not any(s.read(end, rest)):
-                return end, "pdf", True
-        if best and pos - best > 16 * MIB:
-            break
-        tail = text[-64:]
-        pos += len(data)
-    if best:
-        return best, "pdf", False
-    raise Bad
-
-
-def _inflate(s, pos, wbits, crc=0):
-    """Follow a deflate stream. Returns (end, crc, output size)."""
-    engine, size = zlib.decompressobj(wbits), 0
-    while not engine.eof:
-        data = s.some(pos)
-        pos += len(data)
-        try:
-            while data and not engine.eof:
-                out = engine.decompress(data, MIB)
-                crc, size = zlib.crc32(out, crc), size + len(out)
-                data = engine.unconsumed_tail
-        except zlib.error:
-            raise Bad from None
-        if size > 4096 * MIB:
-            raise Bad
-    return pos - len(engine.unused_data), crc, size
-
-
-def check_zip(s):
-    pos, names, first, verified = 0, [], b"", True
-    while True:
-        head = s.read(pos, 30)
-        if head[:4] != b"PK\x03\x04":
-            break
-        flags, method, _, crc, packed, size, name_len, extra_len = \
-            struct.unpack_from("<HHIIIIHH", head, 6)
-        name = s.read(pos + 30, name_len)
-        extra = s.read(pos + 30 + name_len, extra_len)
-        at, wide = 0, False
-        while at + 4 <= len(extra):
-            kind, length = struct.unpack_from("<HH", extra, at)
-            if kind == 1:
-                wide = True
-                values = extra[at + 4:at + 4 + length]
-                if len(values) >= 16 and packed == 0xFFFFFFFF:
-                    size, packed = struct.unpack_from("<QQ", values)
-            at += 4 + length
-        names.append(name)
-        pos += 30 + name_len + extra_len
-        if name == b"mimetype" and method == 0:
-            first = s.read(pos, min(packed, 80))
-        later = flags & 8 and not packed
-        if flags & 1:
-            if later:
-                raise Bad
-            pos, verified = pos + packed, False
-        elif method == 8:
-            end, found, _ = _inflate(s, pos, -15)
-            if later:
-                crc = None
-            elif end != pos + packed:
-                raise Bad
-            pos = end
-            if crc is not None and found != crc:
-                raise Bad
-        elif later:
-            raise Bad
-        elif method == 0:
-            found, left = 0, packed
-            while left:
-                piece = s.some(pos)[:left]
-                found = zlib.crc32(piece, found)
-                pos += len(piece)
-                left -= len(piece)
-            if found != crc and not flags & 8:
-                raise Bad
-        else:
-            pos, verified = pos + packed, False
-        if flags & 8:
-            signed = s.read(pos, 4) == b"PK\x07\x08"
-            pos += 4 if signed else 0
-            if method == 8 and not flags & 1 and \
-                    struct.unpack("<I", s.read(pos, 4))[0] != found:
-                raise Bad
-            pos += 20 if wide else 12
-            if wide and s.read(pos, 2) != b"PK":
-                pos -= 8
-    if not names:
-        raise Bad
-    while (head := s.read(pos, 46))[:4] == b"PK\x01\x02":
-        pos += 46 + sum(struct.unpack_from("<HHH", head, 28))
-    if s.read(pos, 4) == b"PK\x06\x06":
-        pos += 12 + struct.unpack("<Q", s.read(pos + 4, 8))[0]
-        if s.read(pos, 4) != b"PK\x06\x07":
-            raise Bad
-        pos += 20
-    end = s.read(pos, 22)
-    if end[:4] != b"PK\x05\x06":
-        raise Bad
-    pos += 22 + struct.unpack_from("<H", end, 20)[0]
-    return pos, _zip_kind(names, first), verified
-
-
-def _zip_kind(names, mimetype):
-    for start, ext in ((b"word/", "docx"), (b"xl/", "xlsx"), (b"ppt/", "pptx")):
-        if any(n.startswith(start) for n in names):
-            return ext
-    for text, ext in ((b"opendocument.text", "odt"), (b"opendocument.spreadsheet", "ods"),
-                      (b"opendocument.presentation", "odp"), (b"epub+zip", "epub")):
-        if text in mimetype:
-            return ext
-    if b"AndroidManifest.xml" in names:
-        return "apk"
-    return "jar" if b"META-INF/MANIFEST.MF" in names else "zip"
-
-
-def check_gzip(s):
-    flags, pos = s.read(3, 1)[0], 10
-    if flags & 0xE0:
-        raise Bad
-    if flags & 4:
-        pos += 2 + struct.unpack("<H", s.read(pos, 2))[0]
-    for bit in (8, 16):
-        if flags & bit:
-            while s.read(pos, 1) != b"\0":
-                pos += 1
-                if pos > CHUNK:
-                    raise Bad
-            pos += 1
-    pos += 2 if flags & 2 else 0
-    pos, crc, size = _inflate(s, pos, -15)
-    if struct.unpack("<II", s.read(pos, 8)) != (crc, size & 0xFFFFFFFF):
-        raise Bad
-    return pos + 8, "gz", True
-
-
-def check_7z(s):
-    crc, = struct.unpack("<I", s.read(8, 4))
-    head = s.read(12, 20)
-    offset, size, next_crc = struct.unpack("<QQI", head)
-    if zlib.crc32(head) != crc or not 0 < size < 64 * MIB or offset > 1 << 40:
-        raise Bad
-    if zlib.crc32(s.read(32 + offset, size)) != next_crc:
-        raise Bad
-    return 32 + offset + size, "7z", True
-
-
-def check_sqlite(s):
-    head = s.read(0, 100)
-    page = struct.unpack_from(">H", head, 16)[0]
-    page = 65536 if page == 1 else page
-    changes, pages = struct.unpack_from(">II", head, 24)
-    if page < 512 or page & (page - 1) or not pages or \
-            struct.unpack_from(">I", head, 92)[0] != changes:
-        raise Bad
-    if head[21:24] != b"\x40\x20\x20" or s.read(100, 1)[0] not in (2, 5, 10, 13):
-        raise Bad
-    s.read(page * pages - 1, 1)
-    return page * pages, "sqlite", False
-
-
-def check_riff(s):
-    size, kind = struct.unpack("<I4s", s.read(4, 8))
-    ext = {b"WAVE": "wav", b"AVI ": "avi", b"WEBP": "webp"}.get(kind)
-    if not ext or size < 12:
-        raise Bad
-    pos, end = 12, 8 + size
-    while pos + 8 <= end:
-        kind, length = struct.unpack("<4sI", s.read(pos, 8))
-        if not all(32 <= c < 127 for c in kind):
-            raise Bad
-        pos += 8 + length + length % 2
-    if pos not in (end, end + 1):
-        raise Bad
-    s.read(end - 1, 1)
-    return end, ext, False
-
-
-BOXES = frozenset((b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide", b"uuid", b"meta",
-                   b"moof", b"mfra", b"sidx", b"styp", b"pnot", b"udta", b"emsg", b"prft"))
-
-
-def check_mp4(s):
-    pos, seen = 0, set()
-    while True:
-        try:
-            size, kind = struct.unpack(">I4s", s.read(pos, 8))
-            if kind not in BOXES:
-                break
-            if size == 1:
-                size = struct.unpack(">Q", s.read(pos + 8, 8))[0]
-            if size < 8:
-                break
-            s.read(pos + size - 1, 1)
-        except Bad:
-            break
-        seen.add(kind)
-        pos += size
-    if not (b"moov" in seen or b"meta" in seen) or b"mdat" not in seen:
-        raise Bad
-    brand = s.read(8, 4)
-    if brand in (b"heic", b"heix", b"mif1", b"msf1"):
-        return pos, "heic", False
-    if brand == b"avif":
-        return pos, "avif", False
-    return pos, "mov" if brand == b"qt  " else "m4a" if brand == b"M4A " else "mp4", False
-
-
-CONTROL = re.compile(rb"[\x00-\x08\x0b\x0e-\x1a\x1c-\x1f\x7f]")
-TEXT_MINIMUM = 32
-
-
-def check_text(s):
-    """Plain UTF-8 text, up to the zeros that fill a file's last block."""
-    decoder = codecs.getincrementaldecoder("utf-8")()
-    pos, ended = 0, False
-    while pos < 64 * MIB and not ended:
-        try:
-            block = s.read(pos, s.bs)
-        except Bad:
-            break
-        text = block.rstrip(b"\0")
-        ended = len(text) < len(block)
-        if CONTROL.search(text):
-            ended = False
-            break
-        try:
-            decoder.decode(text, final=ended)
-        except UnicodeDecodeError:
-            ended = False
-            break
-        pos += len(text)
-        if not text:
-            break
-    if pos < TEXT_MINIMUM:
-        raise Bad
-    # Nothing marks where a text starts, so this may be only part of a file.
-    return pos, "txt", False
-
-
-# (offset, magic bytes, usual extension, check)
-SIGNATURES = (
-    (0, b"\x89PNG\r\n\x1a\n", "png", check_png),
-    (0, b"\xff\xd8\xff", "jpg", check_jpeg),
-    (0, b"GIF87a", "gif", check_gif),
-    (0, b"GIF89a", "gif", check_gif),
-    (0, b"%PDF-", "pdf", check_pdf),
-    (0, b"PK\x03\x04", "zip", check_zip),
-    (0, b"\x1f\x8b\x08", "gz", check_gzip),
-    (0, b"7z\xbc\xaf\x27\x1c", "7z", check_7z),
-    (0, b"SQLite format 3\0", "sqlite", check_sqlite),
-    (0, b"RIFF", "riff", check_riff),
-    (4, b"ftyp", "mp4", check_mp4),
-)
-STARTS = frozenset(magic[0] for offset, magic, _, _ in SIGNATURES if not offset)
-
-
-def looks_like_text(block):
-    if CONTROL.search(block, 0, 64):
-        # Allow a very short file: text, then nothing but zeros.
-        if CONTROL.search(block.rstrip(b"\0")):
-            return False
-    return True
-
-
 class MapBlocks:
     """Freed ext2/ext3 map blocks: lists of the block numbers of one file."""
 
@@ -643,20 +264,16 @@ def identify(free, block, data, maps=None, guess=True):
     Returns (stream, length, extension, verified) or None. With `guess` off,
     returns UNSURE instead of a result that is not verified.
     """
-    checks = []
-    if data[0] in STARTS or data[4:8] == b"ftyp":
-        checks = [c for offset, magic, _, c in SIGNATURES if data.startswith(magic, offset)]
+    checks = checks_for(data)
     if not checks:
-        if data[0] < 9 or not looks_like_text(data):
-            return None
-        checks = [check_text]
+        return None
     bs = free.fs.block_size
     for blocks in maps.layouts(block) if maps else ():
         for check in checks:
             stream = Stream(free, block, known=blocks)
             try:
                 length, ext, _ = check(stream)
-            except (Bad, struct.error):
+            except FAULTS:
                 continue
             if len(blocks) == -(-length // bs):
                 # The format ends in the last block of the list.
@@ -669,7 +286,7 @@ def identify(free, block, data, maps=None, guess=True):
             stream = Stream(free, block, indirect)
             try:
                 length, ext, verified = check(stream)
-            except (Bad, struct.error):
+            except FAULTS:
                 continue
             if best is None or (verified, length) > (best[3], best[1]):
                 best = stream, length, ext, verified
@@ -684,14 +301,29 @@ def follows_format(fs, item):
     stream = Stream(FreeSpace(fs), blocks[0], known=blocks)
     try:
         data = stream.read(0, min(fs.block_size, item.size))
-        for offset, magic, _, check in SIGNATURES:
-            if data.startswith(magic, offset):
-                length, _, verified = check(stream)
-                if verified and length == item.size:
-                    return True
-    except (Bad, struct.error, OSError, EOFError):
+        for *_, check in matching(data):
+            length, _, verified = check(stream)
+            if verified and length == item.size:
+                return True
+    except (*FAULTS, OSError, EOFError):
         pass
     return False
+
+
+def extension_of(fs, item):
+    """What a deleted file without a name contains, as an extension."""
+    if item.data is not None:
+        return extension(Whole(item.data), item.data[:4096])
+    if not item.map or item.decode or not item.map.runs or item.map.runs[0][0]:
+        return ""
+    blocks = [p + i for _, p, c, u in item.map.runs if not u for i in range(c)]
+    if not blocks:
+        return ""
+    stream = Stream(FreeSpace(fs), blocks[0], known=blocks)
+    try:
+        return extension(stream, fs.read_blocks(blocks[0], 1))
+    except (OSError, EOFError):
+        return ""
 
 
 def carve(fs, taken, progress=None):

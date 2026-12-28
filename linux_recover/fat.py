@@ -13,7 +13,8 @@ import struct
 import time
 from array import array
 
-from .carve import SIGNATURES, follows_format
+from .carve import follows_format
+from .filetypes import SIGNATURES
 from .fsbase import GOOD, LOST, PARTIAL, BlockMap, DeletedFile, Filesystem, FsError, in_order
 
 DELETED = 0xE5

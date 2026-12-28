@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Check saving and the search by file type. The first group needs no images."""
 
+import bz2
 import contextlib
 import gzip
 import hashlib
 import io
 import json
+import lzma
 import os
 import random
 import shutil
@@ -13,6 +15,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import types
 import unittest
@@ -26,6 +29,7 @@ from linux_recover.cli import main                          # noqa: E402
 from linux_recover.device import ReadOnlyDevice             # noqa: E402
 from linux_recover.extfs import ExtFS                      # noqa: E402
 from linux_recover.disks import destinations, parse      # noqa: E402
+from linux_recover.filetypes import SIGNATURES             # noqa: E402
 from linux_recover.recover import Destination, RecoverError, safe_parts     # noqa: E402
 from make_images import archive, png, text                  # noqa: E402
 
@@ -77,6 +81,54 @@ class SearchByType(unittest.TestCase):
         for _, data in files:
             blocks += split(data) + [bytes(BS)]
         self.assertEqual(found(FakeFS(blocks)), [(e, e != "txt", d) for e, d in files])
+
+    def test_more_formats(self):
+        """One small file of many formats, each between other data."""
+        rng, plain = self.rng, text(self.rng, 6000)
+        tar = io.BytesIO()
+        with tarfile.open(fileobj=tar, mode="w") as t:
+            info = tarfile.TarInfo("a.txt")
+            info.size = len(plain)
+            t.addfile(info, io.BytesIO(plain))
+        pixels = rng.randbytes(40 * 30 * 3)
+        frame = b"\xff\xfb\x90\x00" + bytes(413)
+        track = b"\0\x90\x40\x40" * 900 + b"\0\xff\x2f\0"
+        strip = struct.pack("<H", 2) + struct.pack("<HHII", 273, 4, 1, 64) + struct.pack(
+            "<HHII", 279, 4, 1, len(pixels)) + bytes(4)
+        body = rng.randbytes(5000)
+        files = [
+            ("bz2", bz2.compress(plain), True), ("xz", lzma.compress(plain), True),
+            ("tar", tar.getvalue(), True),
+            ("bmp", struct.pack("<2sIIIIiiHHIIiiII", b"BM", 54 + len(pixels), 0, 54, 40, 40, 30,
+                                1, 24, 0, len(pixels), 0, 0, 0, 0) + pixels, False),
+            ("tif", (b"II*\0" + struct.pack("<I", 8) + strip).ljust(64, b"\0") + pixels, False),
+            ("mp3", b"ID3\3\0\0\0\0\0\x0a" + bytes(10) + frame * 20, False),
+            ("mid", b"MThd" + struct.pack(">IHHH4sI", 6, 0, 1, 96, b"MTrk", len(track)) + track,
+             True),
+            ("rtf", b"{\\rtf1 {\\b " + b"some words " * 400 + b"\\}}}", True),
+            ("deb", b"!<arch>\n" + b"debian-binary".ljust(48) + b"4         `\n2.0\n" +
+             b"data.tar".ljust(48) + b"5000      `\n" + body, False),
+            ("torrent", b"d8:announce4:http4:infod6:pieces5000:" + body + b"ee", True),
+            ("pcap", struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1) + b"".join(
+                struct.pack("<4I", 9, 9, 100, 100) + rng.randbytes(100) for _ in range(30)), False),
+            ("html", b"<!DOCTYPE html>\n" + plain, False),
+            ("txt", b"BMW, MZ and GIF are words.\n" + plain, False),
+        ]
+        blocks = []
+        for _, data, _ in files:
+            blocks += split(data) + [bytes(BS)]
+        got = sorted(found(FakeFS(blocks)))
+        self.assertEqual([(e, v, len(d)) for e, v, d in got],
+                         sorted((e, v, len(d)) for e, d, v in files))
+        self.assertEqual({d for *_, d in got}, {d for _, d, _ in files})
+
+    def test_noise_after_any_magic(self):
+        """Damaged files must neither crash a check nor count as whole."""
+        for offset, magic, ext, _ in SIGNATURES:
+            for _ in range(5):
+                data = self.rng.randbytes(offset) + magic + self.rng.randbytes(5 * BS)
+                got = found(FakeFS(split(data[:5 * BS])))
+                self.assertFalse([g[:2] for g in got if g[1]], ext)
 
     def test_steps_over_used_blocks(self):
         parts = split(png(self.rng, 60, 60))

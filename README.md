@@ -34,8 +34,8 @@ mounted read-write is refused.
 The AppImage needs a 64-bit Linux desktop with Python 3.10 or newer, and FUSE 2
 (`sudo apt install libfuse2t64` on Ubuntu 24.04).
 
-    chmod +x Linux_Recover-1.0.0-x86_64.AppImage
-    ./Linux_Recover-1.0.0-x86_64.AppImage
+    chmod +x Linux_Recover-1.1.0-x86_64.AppImage
+    ./Linux_Recover-1.1.0-x86_64.AppImage
 
 Without arguments it opens the app. With arguments it is the command line.
 
@@ -75,7 +75,7 @@ condition. The search by file type finds files whose name and place are lost.
 
 The examples use `linux-recover` for either of these:
 
-    alias linux-recover=~/Downloads/Linux_Recover-1.0.0-x86_64.AppImage
+    alias linux-recover=~/Downloads/Linux_Recover-1.1.0-x86_64.AppImage
     alias linux-recover='python3 -m linux_recover'      # in the source folder
 
 Reading a real disk needs root. `sudo` does not know aliases, so write the full
@@ -195,12 +195,6 @@ itself deleted later, and SSDs often erase deleted blocks (TRIM).
 - **ext2:** there is no journal. Many current distributions mount ext2 with the
   ext4 driver, which wipes locations and names, and then only the fact of the
   deletion is left in the inode. Files deleted by the older ext2 driver usually keep both.
-- **By type:** when names and locations are gone, `--by-type` searches free space
-  for JPEG, PNG, GIF, WebP, PDF, ZIP, Office and OpenDocument files, gzip, 7z,
-  SQLite, MP4, MOV, HEIC, WAV, AVI and plain text. It finds files stored in one
-  piece. On ext2 and ext3 it can also follow many files in several pieces,
-  because old block lists often survive in free space.
-
 - **FAT12, FAT16, FAT32:** names, sizes and the first cluster stay, but not where
   a file continues. Files are taken to be in one piece. If something contradicts
   that, the file is rated partial. The first letter of a short name may be lost.
@@ -224,6 +218,38 @@ external journals, fast commit records and compressed files.
 HFS+ was tested with disks written by Linux and a journal filled in by the test,
 not with disks from a Mac. NTFS was tested with both Linux drivers, not with
 disks from Windows.
+
+### File types
+
+Names and locations are kept by the filesystem, so when they survive, **files of
+every type are recovered**, known or not. The type only matters when they are
+gone. Then `--by-type` searches free space for the contents of these files:
+
+| | |
+| --- | --- |
+| Pictures | JPEG, PNG, GIF, WebP, BMP, TIFF, HEIC, AVIF, JPEG 2000, JPEG XL, PSD, PSB, ICO, CUR, ANI, ICNS, OpenEXR, WMF, EMF, SVG, DjVu, OpenRaster, Krita |
+| Raw photos | CR2, CR3, NEF, ARW, DNG, ORF, RW2, RAF, PEF, SRW, 3FR, DCR |
+| Sound | MP3, MP2, AAC, M4A, M4B, FLAC, Ogg, Opus, Speex, WAV, AIFF, WMA, AC-3, E-AC-3, AMR, WavPack, Monkey's Audio, CAF, DSF, AU, MIDI |
+| Video | MP4, M4V, MOV, 3GP, MKV, WebM, AVI, WMV, FLV, MPEG, TS, M2TS, OGV, RealMedia, SWF |
+| Documents | PDF, DOCX, XLSX, PPTX, DOC, XLS, PPT, VSD, VSDX, MSG, PUB, ODT, ODS, ODP, ODG, ODF, ODB, RTF, PostScript, EPS, EPUB, MOBI, CHM, XPS, CBZ, Outlook PST and OST |
+| Archives | ZIP, RAR, 7z, gzip, bzip2, xz, Zstandard, LZ4, TAR, CAB, CPIO, SquashFS, DEB, RPM, APK, JAR, CRX, XPI, WHL, MSI |
+| Text | plain text in UTF-8 and UTF-16, HTML, XML, JSON, scripts (sh, py, pl, php, js), C, SQL, LaTeX, e-mail, mbox, vCard, iCalendar, subtitles (srt, vtt, ass), playlists, PEM keys, GPX, KML, KMZ, STEP, DXF, notebooks, patches |
+| Programs and data | ELF, EXE, DLL, DEX, WebAssembly, SQLite, HDF5, NumPy, Parquet, TTF, OTF, TTC, WOFF, WOFF2, GLB, 3MF, STL as text, Blender, PCAP, PCAPNG, torrent, gettext MO, Windows event logs and registry |
+
+Each file is followed from its first byte to its end, and files that carry
+checksums are checked. It finds files stored in one piece. On ext2 and ext3 it
+can also follow many files in several pieces, because old block lists often
+survive in free space. Names are lost, so files are called `jpg_00001.jpg` and
+so on. A few formats never say where a file ends, such as a JPEG XL picture
+without its container, and those are not found.
+
+About 80 of these types were tested with files written by common programs, such
+as FFmpeg, ImageMagick and LibreOffice. The others follow the published
+descriptions of their formats and have not been tested with real files yet:
+the raw photo types, HEIC, PSB, OpenRaster, Krita, AMR, Monkey's
+Audio, DSF, PPT, VSD, VSDX, MSG, PUB, MSI, MOBI, CHM, XPS, CBZ, PST, OST, XPI,
+CAB, CRX, RAR before version 5, DEX, 3MF, GLB, Blender, event logs and
+the registry.
 
 ## Tests
 
