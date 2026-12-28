@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Linux Recover
+GenericName=File recovery
+Comment=Recover deleted files on Linux, Windows and Mac disks
+Exec=linux-recover
+Icon=linux-recover
+Terminal=false
+Categories=System;Filesystem;
+Keywords=undelete;recover;deleted;ext4;ext3;ext2;fat;exfat;ntfs;btrfs;xfs;hfs;disk;image;
