@@ -34,8 +34,8 @@ mounted read-write is refused.
 The AppImage needs a 64-bit Linux desktop with Python 3.10 or newer, and FUSE 2
 (`sudo apt install libfuse2t64` on Ubuntu 24.04).
 
-    chmod +x Linux_Recover-1.1.0-x86_64.AppImage
-    ./Linux_Recover-1.1.0-x86_64.AppImage
+    chmod +x Linux_Recover-1.1.1-x86_64.AppImage
+    ./Linux_Recover-1.1.1-x86_64.AppImage
 
 Without arguments it opens the app. With arguments it is the command line.
 
@@ -75,7 +75,7 @@ condition. The search by file type finds files whose name and place are lost.
 
 The examples use `linux-recover` for either of these:
 
-    alias linux-recover=~/Downloads/Linux_Recover-1.1.0-x86_64.AppImage
+    alias linux-recover=~/Downloads/Linux_Recover-1.1.1-x86_64.AppImage
     alias linux-recover='python3 -m linux_recover'      # in the source folder
 
 Reading a real disk needs root. `sudo` does not know aliases, so write the full
